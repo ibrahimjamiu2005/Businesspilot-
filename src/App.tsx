@@ -194,12 +194,14 @@ export default function App() {
     switchBusiness,
     createBusiness,
     registerUser,
+    ensureUserRecord,
     setUserPasscode,
     setCurrentUser,
     saveSale,
     recordSalePayment,
     refundSale,
     updateSaleStatus,
+    updateSaleSeller,
     deleteSale,
     saveCustomer,
     deleteCustomer,
@@ -246,6 +248,7 @@ export default function App() {
     connectSupabaseOwner,
     disconnectSupabaseSession,
     hydrateFromSupabase,
+    supabaseUserEmail,
   } = useBusinessData();
 
   const [section, setSection] = useState<NavSection>('overview');
@@ -329,13 +332,12 @@ export default function App() {
     if (authMode === 'staff' && staffSession) {
       return store.businesses.filter((b) => b.id === staffSession.businessId);
     }
-    if (!currentUser) return store.businesses;
-    const owned = store.businesses.filter(
-      (b) =>
-        !b.ownerEmail || b.ownerEmail.toLowerCase() === currentUser.email.toLowerCase()
+    const ownerEmail = (currentUser?.email || supabaseUserEmail || '').trim().toLowerCase();
+    if (!ownerEmail) return [];
+    return store.businesses.filter(
+      (b) => (b.ownerEmail || '').trim().toLowerCase() === ownerEmail
     );
-    return owned.length > 0 ? owned : store.businesses;
-  }, [authMode, staffSession, currentUser, store.businesses]);
+  }, [authMode, staffSession, currentUser, supabaseUserEmail, store.businesses]);
 
   const activeStaff =
     authMode === 'staff' && staffSession
@@ -438,7 +440,9 @@ export default function App() {
   const handleSignOut = useCallback(
     (reason?: string) => {
       clearSavedSession();
-      void disconnectSupabaseSession();
+      if (authMode !== 'staff') {
+        void disconnectSupabaseSession();
+      }
       setAuthMode('none');
       setSessionUserId(null);
       setStaffSession(null);
@@ -453,7 +457,7 @@ export default function App() {
       clearUrlInviteParams();
       if (reason) pushToast('info', reason);
     },
-    [disconnectSupabaseSession, setCurrentUser, clearUrlInviteParams, pushToast]
+    [authMode, disconnectSupabaseSession, setCurrentUser, clearUrlInviteParams, pushToast]
   );
 
   // Keep restored owner session valid (wait for Supabase session check if local user list was cleared)
@@ -500,6 +504,7 @@ export default function App() {
     user: PlatformUserAccount,
     supabaseMeta?: { authUserId: string; passcode?: SecretCredential }
   ) => {
+    ensureUserRecord(user);
     writeSavedSession({ mode: 'owner', userId: user.id });
     setSessionUserId(user.id);
     setCurrentUser(user.id);
@@ -511,7 +516,7 @@ export default function App() {
     setInviteContext(null);
     clearUrlInviteParams();
     const userBiz = store.businesses.find(
-      (b) => b.ownerEmail?.toLowerCase() === user.email.toLowerCase()
+      (b) => (b.ownerEmail || '').trim().toLowerCase() === user.email.trim().toLowerCase()
     );
     if (userBiz) switchBusiness(userBiz.id);
     if (supabaseMeta?.authUserId) {
@@ -534,7 +539,10 @@ export default function App() {
     passcode: SecretCredential;
     supabaseAuthUserId?: string;
   }) => {
-    const res = registerUser(input);
+    const res = registerUser({
+      ...input,
+      isolateToNewOwner: Boolean(input.supabaseAuthUserId),
+    });
     if (res.ok && res.user) {
       writeSavedSession({ mode: 'owner', userId: res.user.id });
       setSessionUserId(res.user.id);
@@ -552,6 +560,7 @@ export default function App() {
           email: res.user.email,
           passcode: input.passcode,
           isNewSignup: true,
+          newBusiness: res.business,
         });
       }
       setSection('overview');
@@ -707,7 +716,7 @@ export default function App() {
         category: newBizCategory,
         currency: newBizCurrency,
       },
-      currentUser?.email
+      currentUser?.email || supabaseUserEmail || undefined
     );
     setOwnerUnlocked(false);
     setActiveStaffId(null);
@@ -1703,6 +1712,7 @@ export default function App() {
           refundSale(saleId, reason, activeActorName);
         }}
         onUpdateLogo={(logoDataUrl) => updateSettings({ logoDataUrl })}
+        onUpdateSellerName={(saleId, sellerName) => updateSaleSeller(saleId, sellerName)}
         onNotify={pushToast}
       />
 

@@ -136,7 +136,7 @@ export function SettingsView({
       ? defaultLocation
       : cleanLocations[0];
     onUpdateSettings({
-      businessName: businessName.trim() || 'BusinessPilot',
+      businessName: businessName.trim() || 'My Business',
       tagline: tagline.trim() || undefined,
       category,
       logoDataUrl,

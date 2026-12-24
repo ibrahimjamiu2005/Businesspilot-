@@ -144,6 +144,7 @@ export function SaleModal({
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash');
   const [channel, setChannel] = useState<SalesChannel>('Walk-in');
   const [location, setLocation] = useState(settings.defaultLocation || '');
+  const [sellerName, setSellerName] = useState('');
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
   const [isLimitError, setIsLimitError] = useState(false);
@@ -202,6 +203,7 @@ export function SaleModal({
       setPaymentMethod(editingSale.paymentMethod);
       setChannel(editingSale.channel);
       setLocation(editingSale.location || settings.defaultLocation || '');
+      setSellerName(editingSale.recordedByName || activeStaff?.name || '');
       setNotes(editingSale.notes);
     } else {
       setInvoiceNumber(generateNextInvoiceNumber(sales, settings.invoicePrefix));
@@ -262,6 +264,7 @@ export function SaleModal({
       setAmountPaidInput('');
       setPaymentMethod('Cash');
       setChannel('Walk-in');
+      setSellerName(activeStaff?.name || '');
       setNotes('');
     }
 
@@ -610,7 +613,8 @@ export function SaleModal({
       location: location.trim(),
       notes: notes.trim(),
       recordedById: editingSale ? editingSale.recordedById : activeStaff?.id,
-      recordedByName: editingSale ? editingSale.recordedByName : activeStaff?.name,
+      recordedByName:
+        sellerName.trim() || (editingSale ? editingSale.recordedByName : activeStaff?.name),
     });
     if (!result.ok) {
       const msg = result.error || 'Could not save sale.';
@@ -643,6 +647,7 @@ export function SaleModal({
     setPaymentMethod('Cash');
     setChannel('Walk-in');
     setLocation('');
+    setSellerName(activeStaff?.name || '');
     setNotes('');
     setError('');
   };
@@ -1505,6 +1510,20 @@ export function SaleModal({
               </div>
             </div>
           )}
+
+          {/* Sold / Served By (Staff Name) */}
+          <div>
+            <label className="block text-xs font-medium text-[#14233C] dark:text-[#F2EFE6] mb-1">
+              Sold / Served by (Staff Name)
+            </label>
+            <input
+              type="text"
+              value={sellerName}
+              onChange={(e) => setSellerName(e.target.value)}
+              placeholder="Enter staff member name (appears on receipt)..."
+              className="w-full rounded-md border border-[#E6DFC8] dark:border-[#233554] bg-white dark:bg-[#0B1424] px-3 py-2 text-sm"
+            />
+          </div>
 
           {/* Notes */}
           <div>

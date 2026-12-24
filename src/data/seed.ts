@@ -63,8 +63,8 @@ export const ALL_PERMISSIONS: { key: PermissionKey; label: string }[] = [
 ];
 
 export const DEFAULT_SETTINGS: BusinessSettings = {
-  businessName: 'BusinessPilot',
-  tagline: 'Run Your Business. Control Everything.',
+  businessName: '',
+  tagline: '',
   category: 'Retail Shop',
   email: '',
   phone: '',

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowRight, KeyRound, Moon, ShieldCheck, Sun, Users } from 'lucide-react';
-import type { PlatformUserAccount, SecretCredential, ThemeMode } from '../types';
+import type { BusinessTenant, PlatformUserAccount, SecretCredential, ThemeMode } from '../types';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { fetchOwnerAccountFromSupabase } from '../lib/supabaseSync';
 import { createSaltedHash, verifySaltedHash } from '../utils/crypto';
@@ -19,7 +19,13 @@ interface AuthGateProps {
     password: SecretCredential;
     passcode: SecretCredential;
     supabaseAuthUserId?: string;
-  }) => { ok: boolean; error?: string; user?: PlatformUserAccount; businessId?: string };
+  }) => {
+    ok: boolean;
+    error?: string;
+    user?: PlatformUserAccount;
+    businessId?: string;
+    business?: BusinessTenant;
+  };
   onLoginSuccess: (
     user: PlatformUserAccount,
     supabaseMeta?: { authUserId: string; passcode?: SecretCredential }
@@ -115,14 +121,14 @@ export function AuthGate({
           }
 
           if (!loginPasscode.trim()) {
-            await supabase.auth.signOut().catch(() => {});
+            await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
             setLoginError('Enter your passcode to sign in.');
             return;
           }
 
           const passcodeOk = await verifySaltedHash(loginPasscode, passcodeHash);
           if (!passcodeOk) {
-            await supabase.auth.signOut().catch(() => {});
+            await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
             setLoginError('Incorrect email, password, or passcode.');
             return;
           }

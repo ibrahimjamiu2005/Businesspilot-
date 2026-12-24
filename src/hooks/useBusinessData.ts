@@ -212,6 +212,7 @@ function appendActivity(
 export function useBusinessData() {
   const [store, setStore] = useState<BusinessPilotStore>(loadInitialStore);
   const [supabaseUserId, setSupabaseUserId] = useState<string | null>(null);
+  const [supabaseUserEmail, setSupabaseUserEmail] = useState<string | null>(null);
   const [isPlatformAdmin, setIsPlatformAdmin] = useState(false);
 
   const hydratedRef = useRef(false);
@@ -261,45 +262,79 @@ export function useBusinessData() {
     };
   }, []);
 
-  const hydrateFromSupabase = useCallback(async (authUserId: string) => {
-    if (!isSupabaseConfigured || !supabase) return;
-    try {
-      const admin = await checkIsPlatformAdmin(authUserId);
-      setIsPlatformAdmin(admin);
-      const remote = await fetchBusinessesFromSupabase(admin ? undefined : authUserId);
+  const hydrateFromSupabase = useCallback(
+    async (authUserId: string, ownerEmail?: string) => {
+      if (!isSupabaseConfigured || !supabase) return;
+      try {
+        const admin = await checkIsPlatformAdmin(authUserId);
+        setIsPlatformAdmin(admin);
+        const remote = await fetchBusinessesFromSupabase(admin ? undefined : authUserId);
+        const normalizedEmail = (ownerEmail || '').trim().toLowerCase();
 
-      setStore((prev) => {
-        if (remote.businesses.length === 0) {
-          // Brand new account: keep local businesses so the initial sync pushes them up
-          return prev;
-        }
-        const remoteIds = new Set(remote.businesses.map((b) => b.id));
-        const localUnsynced = prev.businesses.filter(
-          (b) => !remoteIds.has(b.id) && b.sales.length + b.products.length > 0
-        );
-        const mergedBusinesses = [...remote.businesses, ...localUnsynced];
-        const nextActiveId = mergedBusinesses.some((b) => b.id === prev.activeBusinessId)
-          ? prev.activeBusinessId
-          : mergedBusinesses[0].id;
-        return {
-          ...prev,
-          activeBusinessId: nextActiveId,
-          businesses: mergedBusinesses,
-          platformPayments:
-            remote.platformPayments.length > 0
-              ? remote.platformPayments
-              : prev.platformPayments,
-          supportRequests:
-            remote.supportRequests.length > 0
-              ? remote.supportRequests
-              : prev.supportRequests,
-        };
-      });
-      hydratedRef.current = true;
-    } catch {
-      hydratedRef.current = false;
-    }
-  }, []);
+        setStore((prev) => {
+          const belongsToOwner = (b: BusinessTenant) =>
+            admin ||
+            (Boolean(normalizedEmail) &&
+              (b.ownerEmail || '').trim().toLowerCase() === normalizedEmail);
+
+          if (remote.businesses.length === 0) {
+            // Strict isolation: only keep local businesses belonging to THIS owner
+            const ownedLocal = prev.businesses.filter(belongsToOwner);
+            if (ownedLocal.length > 0) {
+              const nextActiveId = ownedLocal.some((b) => b.id === prev.activeBusinessId)
+                ? prev.activeBusinessId
+                : ownedLocal[0].id;
+              return {
+                ...prev,
+                activeBusinessId: nextActiveId,
+                businesses: admin ? prev.businesses : ownedLocal,
+              };
+            }
+            // No business exists anywhere for this owner yet — give them a clean empty workspace
+            const emptyBiz = createEmptyBusiness({
+              ownerEmail: normalizedEmail,
+              settings: {
+                ...DEFAULT_SETTINGS,
+                email: normalizedEmail,
+              },
+            });
+            return {
+              ...prev,
+              activeBusinessId: emptyBiz.id,
+              businesses: [emptyBiz],
+              platformPayments: [],
+              supportRequests: [],
+            };
+          }
+
+          // Strict isolation: NEVER merge another owner's cached localUnsynced businesses
+          const remoteIds = new Set(remote.businesses.map((b) => b.id));
+          const localUnsynced = prev.businesses.filter(
+            (b) =>
+              !remoteIds.has(b.id) &&
+              belongsToOwner(b) &&
+              (b.ownerEmail || '').trim().toLowerCase() !== ''
+          );
+          const mergedBusinesses = [...remote.businesses, ...localUnsynced];
+          const nextActiveId = mergedBusinesses.some((b) => b.id === prev.activeBusinessId)
+            ? prev.activeBusinessId
+            : mergedBusinesses[0].id;
+          return {
+            ...prev,
+            activeBusinessId: nextActiveId,
+            businesses: mergedBusinesses,
+            platformPayments: remote.platformPayments,
+            supportRequests: remote.supportRequests,
+          };
+        });
+        hydratedRef.current = true;
+      } catch (err) {
+        console.error('[BusinessPilot Supabase Hydrate]', err);
+        hydratedRef.current = false;
+      }
+    },
+    []
+  );
 
   // Track Supabase Auth session automatically
   useEffect(() => {
@@ -310,15 +345,19 @@ export function useBusinessData() {
     client.auth.getSession().then(({ data }) => {
       if (!active) return;
       const uid = data.session?.user?.id || null;
+      const uemail = data.session?.user?.email?.toLowerCase() || null;
       setSupabaseUserId(uid);
+      setSupabaseUserEmail(uemail);
       if (uid) {
-        void hydrateFromSupabase(uid);
+        void hydrateFromSupabase(uid, uemail || undefined);
       }
     });
 
     const { data: sub } = client.auth.onAuthStateChange((_event, session) => {
       const uid = session?.user?.id || null;
+      const uemail = session?.user?.email?.toLowerCase() || null;
       setSupabaseUserId(uid);
+      setSupabaseUserEmail(uemail);
       if (!uid) {
         hydratedRef.current = false;
         setIsPlatformAdmin(false);
@@ -338,36 +377,44 @@ export function useBusinessData() {
       email: string;
       passcode?: SecretCredential;
       isNewSignup?: boolean;
+      newBusiness?: BusinessTenant;
     }) => {
       if (!isSupabaseConfigured || !supabase) return;
+      const normalizedEmail = params.email.trim().toLowerCase();
       setSupabaseUserId(params.authUserId);
+      setSupabaseUserEmail(normalizedEmail);
       try {
         await upsertOwnerAccountInSupabase({
           authUserId: params.authUserId,
           name: params.name,
-          email: params.email,
+          email: normalizedEmail,
           passcode: params.passcode,
         });
-      } catch {
-        // Ignore if owner_accounts table has not been initialized yet
+      } catch (err) {
+        console.error('[BusinessPilot Owner Upsert]', err);
       }
 
       if (params.isNewSignup) {
-        hydratedRef.current = true;
-        const latest = storeRef.current;
+        // Use the EXACT newly created empty business — never a stale previous account's business!
         const targetBiz =
-          latest.businesses.find((b) => b.id === latest.activeBusinessId) ??
-          latest.businesses[0];
-        if (targetBiz) {
-          try {
-            ignoreRealtimeUntilRef.current = Date.now() + 2500;
-            await syncBusinessToSupabase(targetBiz, params.authUserId);
-          } catch {
-            // Will retry on next local edit
-          }
+          params.newBusiness ||
+          createEmptyBusiness({
+            ownerEmail: normalizedEmail,
+            settings: {
+              ...DEFAULT_SETTINGS,
+              businessName: `${params.name.trim() || 'My'}'s Business`,
+              email: normalizedEmail,
+            },
+          });
+        hydratedRef.current = true;
+        try {
+          ignoreRealtimeUntilRef.current = Date.now() + 2500;
+          await syncBusinessToSupabase(targetBiz, params.authUserId);
+        } catch (err) {
+          console.error('[BusinessPilot Initial Business Sync]', err);
         }
       } else {
-        await hydrateFromSupabase(params.authUserId);
+        await hydrateFromSupabase(params.authUserId, normalizedEmail);
       }
     },
     [hydrateFromSupabase]
@@ -376,16 +423,33 @@ export function useBusinessData() {
   const disconnectSupabaseSession = useCallback(async () => {
     hydratedRef.current = false;
     setSupabaseUserId(null);
+    setSupabaseUserEmail(null);
     setIsPlatformAdmin(false);
+    // Clear cached tenant data from memory when signing out of Supabase so the next user NEVER sees it
     if (isSupabaseConfigured && supabase) {
-      await supabase.auth.signOut().catch(() => {});
+      setStore((prev) => ({
+        ...prev,
+        activeBusinessId: '',
+        businesses: [],
+        platformPayments: [],
+        supportRequests: [],
+        currentUserId: null,
+      }));
+      await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+    } else {
+      setStore((prev) => ({
+        ...prev,
+        currentUserId: null,
+      }));
     }
   }, []);
 
   const activeBusiness = useMemo(
     () =>
-      store.businesses.find((b) => b.id === store.activeBusinessId) ?? store.businesses[0],
-    [store.businesses, store.activeBusinessId]
+      store.businesses.find((b) => b.id === store.activeBusinessId) ??
+      store.businesses[0] ??
+      createEmptyBusiness({ ownerEmail: supabaseUserEmail || '' }),
+    [store.businesses, store.activeBusinessId, supabaseUserEmail]
   );
 
   // Debounced background sync to Supabase for active business + platform payments/support
@@ -393,20 +457,35 @@ export function useBusinessData() {
     if (!isSupabaseConfigured || !supabase || !supabaseUserId || !hydratedRef.current) return;
     const timer = window.setTimeout(async () => {
       if (syncInFlightRef.current) return;
+      const latest = storeRef.current;
+      const biz =
+        latest.businesses.find((b) => b.id === latest.activeBusinessId) ??
+        latest.businesses[0];
+      if (!biz) return;
+
+      // Hard multi-tenant safety guard: NEVER push a business belonging to a different owner email
+      const bizEmail = (biz.ownerEmail || '').trim().toLowerCase();
+      const authEmail = (supabaseUserEmail || '').trim().toLowerCase();
+      if (!isPlatformAdmin && authEmail && bizEmail && bizEmail !== authEmail) {
+        console.warn('[BusinessPilot Sync Guard] Skipped syncing mismatched business owner.');
+        return;
+      }
+      if (!isPlatformAdmin && !bizEmail) {
+        return;
+      }
+
       syncInFlightRef.current = true;
       ignoreRealtimeUntilRef.current = Date.now() + 2500;
       try {
-        const latest = storeRef.current;
-        const biz =
-          latest.businesses.find((b) => b.id === latest.activeBusinessId) ??
-          latest.businesses[0];
-        if (biz) {
-          await syncBusinessToSupabase(biz, supabaseUserId);
-          const allowedBiz = isPlatformAdmin
-            ? undefined
-            : new Set(latest.businesses.map((b) => b.id));
-          await syncPlatformPaymentsAndSupport(latest, allowedBiz);
-        }
+        await syncBusinessToSupabase(biz, supabaseUserId);
+        const allowedBiz = isPlatformAdmin
+          ? undefined
+          : new Set(
+              latest.businesses
+                .filter((b) => !authEmail || (b.ownerEmail || '').toLowerCase() === authEmail)
+                .map((b) => b.id)
+            );
+        await syncPlatformPaymentsAndSupport(latest, allowedBiz);
         if (isPlatformAdmin) {
           await syncPlatformAdminCatalog(latest);
         }
@@ -421,6 +500,7 @@ export function useBusinessData() {
     return () => window.clearTimeout(timer);
   }, [
     supabaseUserId,
+    supabaseUserEmail,
     isPlatformAdmin,
     activeBusiness,
     store.platformPayments,
@@ -437,14 +517,14 @@ export function useBusinessData() {
       if (Date.now() < ignoreRealtimeUntilRef.current || syncInFlightRef.current) return;
       if (reloadTimer) window.clearTimeout(reloadTimer);
       reloadTimer = window.setTimeout(() => {
-        void hydrateFromSupabase(supabaseUserId);
+        void hydrateFromSupabase(supabaseUserId, supabaseUserEmail || undefined);
       }, 600);
     });
     return () => {
       if (reloadTimer) window.clearTimeout(reloadTimer);
       unsubscribe();
     };
-  }, [supabaseUserId, activeBusiness?.id, hydrateFromSupabase]);
+  }, [supabaseUserId, supabaseUserEmail, activeBusiness?.id, hydrateFromSupabase]);
 
   const currentPlan = useMemo(
     () => getPlanFromList(store.plans, activeBusiness.subscription.planId),
@@ -515,8 +595,15 @@ export function useBusinessData() {
     (
       account: Omit<PlatformUserAccount, 'id' | 'createdAt'> & {
         businessName?: string;
+        isolateToNewOwner?: boolean;
       }
-    ): { ok: boolean; error?: string; user?: PlatformUserAccount; businessId?: string } => {
+    ): {
+      ok: boolean;
+      error?: string;
+      user?: PlatformUserAccount;
+      businessId?: string;
+      business?: BusinessTenant;
+    } => {
       const normalizedEmail = account.email.trim().toLowerCase();
       if (!normalizedEmail) {
         return { ok: false, error: 'Email address is required.' };
@@ -534,71 +621,58 @@ export function useBusinessData() {
         createdAt: todayISO(),
       };
 
-      const unclaimedBiz = store.businesses.find(
-        (b) => !b.ownerEmail && store.users.length === 0
-      );
-      const freshBiz = unclaimedBiz
-        ? null
-        : createEmptyBusiness({
-            ownerEmail: normalizedEmail,
-            settings: {
-              businessName: account.businessName?.trim() || `${newUser.name}'s Business`,
-              email: normalizedEmail,
-            },
-          });
-      const targetBusinessId = unclaimedBiz ? unclaimedBiz.id : (freshBiz as BusinessTenant).id;
-
-      setStore((prev) => {
-        if (unclaimedBiz && prev.businesses.some((b) => b.id === unclaimedBiz.id)) {
-          return {
-            ...prev,
-            users: [newUser, ...prev.users],
-            currentUserId: newUser.id,
-            activeBusinessId: unclaimedBiz.id,
-            businesses: prev.businesses.map((b) =>
-              b.id === unclaimedBiz.id
-                ? {
-                    ...b,
-                    ownerEmail: normalizedEmail,
-                    settings: {
-                      ...b.settings,
-                      businessName: account.businessName?.trim() || b.settings.businessName,
-                      email: b.settings.email || normalizedEmail,
-                    },
-                    activityLogs: appendActivity(
-                      b,
-                      'security',
-                      `Account created by ${newUser.name}`,
-                      newUser.name
-                    ),
-                  }
-                : b
-            ),
-          };
-        }
-
-        const bizToAdd =
-          freshBiz ||
-          createEmptyBusiness({
-            ownerEmail: normalizedEmail,
-            settings: {
-              businessName: account.businessName?.trim() || `${newUser.name}'s Business`,
-              email: normalizedEmail,
-            },
-          });
-        return {
-          ...prev,
-          users: [newUser, ...prev.users],
-          currentUserId: newUser.id,
-          activeBusinessId: bizToAdd.id,
-          businesses: [...prev.businesses, bizToAdd],
-        };
+      // ALWAYS create a brand-new, completely empty business for every new account
+      const freshBiz = createEmptyBusiness({
+        ownerEmail: normalizedEmail,
+        settings: {
+          ...DEFAULT_SETTINGS,
+          businessName: account.businessName?.trim() || `${newUser.name}'s Business`,
+          email: normalizedEmail,
+        },
       });
+      freshBiz.activityLogs = appendActivity(
+        freshBiz,
+        'security',
+        `Account created by ${newUser.name}`,
+        newUser.name
+      );
 
-      return { ok: true, user: newUser, businessId: targetBusinessId };
+      setStore((prev) => ({
+        ...prev,
+        users: [newUser, ...prev.users.filter((u) => u.email.toLowerCase() !== normalizedEmail)],
+        currentUserId: newUser.id,
+        activeBusinessId: freshBiz.id,
+        // For cloud-backed signups, start strictly with ONLY the new owner's empty business
+        businesses: account.isolateToNewOwner ? [freshBiz] : [...prev.businesses, freshBiz],
+        platformPayments: account.isolateToNewOwner ? [] : prev.platformPayments,
+        supportRequests: account.isolateToNewOwner ? [] : prev.supportRequests,
+      }));
+
+      return { ok: true, user: newUser, businessId: freshBiz.id, business: freshBiz };
     },
-    [store.businesses, store.users]
+    [store.users]
   );
+
+  const ensureUserRecord = useCallback((user: PlatformUserAccount) => {
+    const normalizedEmail = user.email.trim().toLowerCase();
+    setStore((prev) => {
+      const exists = prev.users.some(
+        (u) => u.id === user.id || u.email.toLowerCase() === normalizedEmail
+      );
+      const nextUsers = exists
+        ? prev.users.map((u) =>
+            u.id === user.id || u.email.toLowerCase() === normalizedEmail
+              ? { ...u, ...user, email: normalizedEmail }
+              : u
+          )
+        : [{ ...user, email: normalizedEmail }, ...prev.users];
+      return {
+        ...prev,
+        users: nextUsers,
+        currentUserId: user.id,
+      };
+    });
+  }, []);
 
   const setUserPasscode = useCallback((userId: string, passcode: SecretCredential) => {
     setStore((prev) => ({
@@ -1042,6 +1116,22 @@ export function useBusinessData() {
           return { ...s, status, amountPaid: nextPaid, payments, updatedAt: now };
         }),
         activityLogs: appendActivity(prev, 'sale', `Updated sale status to ${status}`, actorName),
+      }));
+    },
+    [updateActiveBusiness]
+  );
+
+  const updateSaleSeller = useCallback(
+    (saleId: string, sellerName: string) => {
+      const cleaned = sellerName.trim();
+      const now = new Date().toISOString();
+      updateActiveBusiness((prev) => ({
+        ...prev,
+        sales: prev.sales.map((s) =>
+          s.id === saleId
+            ? { ...s, recordedByName: cleaned || undefined, updatedAt: now }
+            : s
+        ),
       }));
     },
     [updateActiveBusiness]
@@ -2243,12 +2333,14 @@ export function useBusinessData() {
     switchBusiness,
     createBusiness,
     registerUser,
+    ensureUserRecord,
     setUserPasscode,
     setCurrentUser,
     saveSale,
     recordSalePayment,
     refundSale,
     updateSaleStatus,
+    updateSaleSeller,
     deleteSale,
     saveCustomer,
     deleteCustomer,
@@ -2297,5 +2389,6 @@ export function useBusinessData() {
     hydrateFromSupabase,
     supabaseConnected: Boolean(isSupabaseConfigured && supabase),
     supabaseUserId,
+    supabaseUserEmail,
   };
 }

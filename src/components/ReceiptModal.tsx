@@ -44,6 +44,7 @@ interface ReceiptModalProps {
   ) => void;
   onRefund: (saleId: string, reason: string) => void;
   onUpdateLogo?: (logoDataUrl: string) => void;
+  onUpdateSellerName?: (saleId: string, sellerName: string) => void;
   onNotify: (type: 'success' | 'error' | 'info', text: string) => void;
 }
 
@@ -64,6 +65,7 @@ export function ReceiptModal({
   onRecordPayment,
   onRefund,
   onUpdateLogo,
+  onUpdateSellerName,
   onNotify,
 }: ReceiptModalProps) {
   const [payAmount, setPayAmount] = useState('');
@@ -74,6 +76,7 @@ export function ReceiptModal({
   const [refundReason, setRefundReason] = useState('');
   const [logoStudioOpen, setLogoStudioOpen] = useState(false);
   const [printedNow, setPrintedNow] = useState<Date>(() => new Date());
+  const [sellerDraft, setSellerDraft] = useState('');
 
   // Live device clock updates every second so printed receipts always show real-time date & time
   useEffect(() => {
@@ -83,7 +86,34 @@ export function ReceiptModal({
     return () => window.clearInterval(id);
   }, [sale]);
 
+  // Keep seller / staff name input synced with the opened sale
+  useEffect(() => {
+    setSellerDraft(sale?.recordedByName || '');
+  }, [sale?.id, sale?.recordedByName]);
+
   if (!sale) return null;
+
+  const trimmedSeller = sellerDraft.trim();
+  const effectiveSale: Sale = {
+    ...sale,
+    recordedByName: trimmedSeller || undefined,
+  };
+  const displayBusinessName =
+    settings.businessName && settings.businessName.trim().toLowerCase() !== 'businesspilot'
+      ? settings.businessName.trim()
+      : 'Sales Receipt';
+  const displayTagline =
+    settings.tagline &&
+    settings.tagline.trim() !== 'Run Your Business. Control Everything.'
+      ? settings.tagline.trim()
+      : '';
+  const hasSellerChanged = trimmedSeller !== (sale.recordedByName || '').trim();
+
+  const saveSellerName = () => {
+    if (!onUpdateSellerName || !hasSellerChanged) return;
+    onUpdateSellerName(sale.id, trimmedSeller);
+    onNotify('success', trimmedSeller ? `Saved seller name: ${trimmedSeller}` : 'Seller name cleared.');
+  };
 
   const paid = getSalePaid(sale);
   const balance = getSaleBalance(sale);
@@ -94,7 +124,7 @@ export function ReceiptModal({
 
   const handleSaveImage = async () => {
     try {
-      await downloadReceiptPng(sale, settings, customer);
+      await downloadReceiptPng(effectiveSale, settings, customer);
       onNotify('success', 'Receipt image saved.');
     } catch {
       onNotify('error', 'Could not generate receipt image.');
@@ -102,7 +132,7 @@ export function ReceiptModal({
   };
 
   const handleShare = async () => {
-    const text = buildReceiptShareText(sale, settings);
+    const text = buildReceiptShareText(effectiveSale, settings);
     if (navigator.share) {
       try {
         await navigator.share({
@@ -205,25 +235,32 @@ export function ReceiptModal({
         <div className="p-6 space-y-5 text-[#14233C] dark:text-[#F2EFE6] bg-white dark:bg-[#121F35] print:text-black print:bg-white">
           <div className="flex items-start justify-between gap-4 border-b-2 border-[#F5D77A] pb-4">
             <div className="flex items-start gap-3">
-              <img
-                src={settings.logoDataUrl || '/businesspilot-logo.png'}
-                alt={settings.businessName || 'BusinessPilot'}
-                className="w-14 h-14 rounded-md object-contain bg-white border border-[#E6DFC8] print:border-slate-300 p-0.5 shrink-0"
-              />
+              {settings.logoDataUrl && (
+                <img
+                  src={settings.logoDataUrl}
+                  alt={displayBusinessName}
+                  className="w-14 h-14 rounded-md object-contain bg-white border border-[#E6DFC8] print:border-slate-300 p-0.5 shrink-0"
+                />
+              )}
               <div>
                 <h2 className="font-display text-lg font-bold">
-                  {settings.businessName || 'BusinessPilot'}
+                  {displayBusinessName}
                 </h2>
-                {settings.tagline && (
+                {displayTagline && (
                   <p className="text-[11px] font-medium text-[#1D3B6E] dark:text-[#F5D77A] print:text-slate-700">
-                    {settings.tagline}
+                    {displayTagline}
                   </p>
                 )}
-                <p className="text-xs text-[#4B5E7B] dark:text-[#9FB0CC] print:text-slate-600">
-                  {[settings.address, settings.phone, settings.email]
-                    .filter(Boolean)
-                    .join(' · ') || 'Sales Receipt'}
-                </p>
+                {settings.phone?.trim() && (
+                  <p className="text-xs font-semibold text-[#14233C] dark:text-[#F2EFE6] print:text-black mt-0.5">
+                    Tel: {settings.phone.trim()}
+                  </p>
+                )}
+                {(settings.address || settings.email) && (
+                  <p className="text-xs text-[#4B5E7B] dark:text-[#9FB0CC] print:text-slate-600">
+                    {[settings.address, settings.email].filter(Boolean).join(' · ')}
+                  </p>
+                )}
                 {settings.website && (
                   <p className="text-[11px] text-[#4B5E7B] dark:text-[#9FB0CC] print:text-slate-500">
                     {settings.website}
@@ -264,12 +301,46 @@ export function ReceiptModal({
                 {sale.paymentMethod}
                 {sale.location ? ` · ${sale.location}` : ''}
               </div>
-              {sale.recordedByName && (
-                <div className="text-[#4B5E7B] dark:text-[#9FB0CC] mt-0.5">
-                  Served by: {sale.recordedByName}
+              {trimmedSeller && (
+                <div className="text-[#14233C] dark:text-[#F2EFE6] print:text-black font-medium mt-0.5">
+                  Served by: {trimmedSeller}
                 </div>
               )}
             </div>
+          </div>
+
+          {/* Editable Staff / Seller Name field (hidden when printing; displays above on printed copy) */}
+          <div className="no-print flex flex-wrap items-center gap-2 rounded-md border border-[#E6DFC8] dark:border-[#233554] bg-[#FAF7EE]/70 dark:bg-[#0B1424]/70 px-3 py-2">
+            <label
+              htmlFor="receipt-seller-name"
+              className="text-xs font-medium text-[#4B5E7B] dark:text-[#9FB0CC] whitespace-nowrap"
+            >
+              Sold / Served by (Staff Name):
+            </label>
+            <input
+              id="receipt-seller-name"
+              type="text"
+              value={sellerDraft}
+              onChange={(e) => setSellerDraft(e.target.value)}
+              onBlur={saveSellerName}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  saveSellerName();
+                }
+              }}
+              placeholder="Enter staff name..."
+              className="flex-1 min-w-[140px] rounded border border-[#E6DFC8] dark:border-[#233554] bg-white dark:bg-[#121F35] px-2.5 py-1 text-xs text-[#14233C] dark:text-[#F2EFE6]"
+            />
+            {onUpdateSellerName && hasSellerChanged && (
+              <button
+                type="button"
+                onClick={saveSellerName}
+                className="rounded bg-[#1D3B6E] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#16305B]"
+              >
+                Save Name
+              </button>
+            )}
           </div>
 
           {/* Line Items */}

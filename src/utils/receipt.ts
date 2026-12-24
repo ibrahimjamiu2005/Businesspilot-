@@ -54,11 +54,21 @@ export function buildReceiptShareText(
     minute: '2-digit',
     second: '2-digit',
   });
+  const displayBusinessName =
+    settings.businessName && settings.businessName.trim().toLowerCase() !== 'businesspilot'
+      ? settings.businessName.trim()
+      : '';
+  const displayTagline =
+    settings.tagline &&
+    settings.tagline.trim() !== 'Run Your Business. Control Everything.'
+      ? settings.tagline.trim()
+      : '';
   const lines = [
-    `${settings.businessName || 'BusinessPilot'}`,
-    settings.tagline ? settings.tagline : '',
+    displayBusinessName || 'Sales Receipt',
+    displayTagline,
     settings.address ? settings.address : '',
     settings.phone ? `Tel: ${settings.phone}` : '',
+    settings.email ? settings.email : '',
     '------------------------------',
     `Receipt: ${sale.invoiceNumber}`,
     `Recorded: ${formatReceiptDateTime(sale.createdAt, sale.date)}`,
@@ -107,55 +117,72 @@ export async function downloadReceiptPng(
   ctx.fillRect(0, 0, width, height);
 
   // Header band (Blue & Butter)
+  const displayBusinessName =
+    settings.businessName && settings.businessName.trim().toLowerCase() !== 'businesspilot'
+      ? settings.businessName.trim()
+      : 'Sales Receipt';
+  const displayTagline =
+    settings.tagline &&
+    settings.tagline.trim() !== 'Run Your Business. Control Everything.'
+      ? settings.tagline.trim()
+      : '';
+  const hasPhone = Boolean(settings.phone?.trim());
+  const headerH = hasPhone ? 148 : 132;
   ctx.fillStyle = '#14294D';
-  ctx.fillRect(0, 0, width, 128);
+  ctx.fillRect(0, 0, width, headerH);
   ctx.fillStyle = '#F5D77A';
-  ctx.fillRect(0, 122, width, 6);
+  ctx.fillRect(0, headerH - 6, width, 6);
 
-  // Draw Business Logo (uploaded or created) OR monogram badge
-  const logoSize = 68;
+  // Draw ONLY the owner's uploaded/created business logo (never BusinessPilot's logo)
+  const logoSize = 72;
   const logoX = 32;
-  const logoY = 28;
+  const logoY = 30;
   let textStartX = 36;
 
-  const logoImg = await loadImage(settings.logoDataUrl || '/businesspilot-logo.png');
-  if (logoImg) {
-    ctx.fillStyle = '#FFFFFF';
-    ctx.beginPath();
-    ctx.roundRect(logoX, logoY, logoSize, logoSize, 10);
-    ctx.fill();
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(logoX + 3, logoY + 3, logoSize - 6, logoSize - 6, 8);
-    ctx.clip();
-    ctx.drawImage(logoImg, logoX + 3, logoY + 3, logoSize - 6, logoSize - 6);
-    ctx.restore();
-    textStartX = logoX + logoSize + 18;
-  } else {
-    ctx.fillStyle = '#F5D77A';
-    ctx.beginPath();
-    ctx.roundRect(logoX, logoY, 56, 56, 10);
-    ctx.fill();
-    ctx.fillStyle = '#14294D';
-    ctx.font = '800 28px system-ui, -apple-system, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText((settings.businessName || 'B').slice(0, 1).toUpperCase(), logoX + 28, logoY + 29);
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-    textStartX = logoX + 72;
+  if (settings.logoDataUrl) {
+    const logoImg = await loadImage(settings.logoDataUrl);
+    if (logoImg) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.roundRect(logoX, logoY, logoSize, logoSize, 10);
+      ctx.fill();
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(logoX + 3, logoY + 3, logoSize - 6, logoSize - 6, 8);
+      ctx.clip();
+      ctx.drawImage(logoImg, logoX + 3, logoY + 3, logoSize - 6, logoSize - 6);
+      ctx.restore();
+      textStartX = logoX + logoSize + 18;
+    }
   }
 
   ctx.fillStyle = '#FAF7EE';
   ctx.font = '700 26px system-ui, -apple-system, sans-serif';
-  ctx.fillText((settings.businessName || 'BusinessPilot').slice(0, 28), textStartX, 56);
+  ctx.fillText(displayBusinessName.slice(0, 32), textStartX, 54);
 
-  ctx.fillStyle = '#C7D4EA';
-  ctx.font = '400 13px system-ui, -apple-system, sans-serif';
-  const contactParts = [settings.tagline, settings.phone, settings.email, settings.address].filter(Boolean);
-  ctx.fillText(contactParts.join(' · ').slice(0, 56) || 'Sales Receipt', textStartX, 84);
+  let subY = 78;
+  if (displayTagline) {
+    ctx.fillStyle = '#F5D77A';
+    ctx.font = '500 13px system-ui, -apple-system, sans-serif';
+    ctx.fillText(displayTagline.slice(0, 56), textStartX, subY);
+    subY += 20;
+  }
 
-  let y = 166;
+  if (hasPhone) {
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '600 14px system-ui, -apple-system, sans-serif';
+    ctx.fillText(`Tel: ${settings.phone.trim()}`, textStartX, subY);
+    subY += 20;
+  }
+
+  const otherParts = [settings.address, settings.email, settings.website].filter(Boolean);
+  if (otherParts.length > 0) {
+    ctx.fillStyle = '#C7D4EA';
+    ctx.font = '400 12px system-ui, -apple-system, sans-serif';
+    ctx.fillText(otherParts.join(' · ').slice(0, 62), textStartX, subY);
+  }
+
+  let y = headerH + 38;
   ctx.fillStyle = '#14233C';
   ctx.font = '700 20px system-ui, -apple-system, sans-serif';
   ctx.fillText(`INVOICE ${sale.invoiceNumber}`, 36, y);
