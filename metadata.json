@@ -1,0 +1,6 @@
+{
+  "name": "BusinessPilot",
+  "description": "Track sales, manage customers and products, scan batch codes, and monitor revenue trends in one focused workspace.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
